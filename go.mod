@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/jackc/jed/impl/go v0.2.1-0.20261113022601-b48cba26e8a6
-	github.com/jackc/manifest v0.0.0-20261204173119-0a5d74f238fb
+	github.com/jackc/manifest v0.0.0-20261204182625-c44e51a7ed74
 	github.com/jackc/pgerrcode v0.0.0-20250907135507-afb5586c32a6
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/jackc/pgxutil v0.0.0-20231015020832-ec5434149869

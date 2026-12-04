@@ -3,9 +3,11 @@ package backend
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -42,8 +44,18 @@ func TestHTTPRegistryPolicies(t *testing.T) {
 			require.NotEmpty(t, w.Header().Get("X-Request-Id"))
 		})
 	}
+	authPaths := []string{"/api/sessions", "/api/register", "/api/request_password_reset"}
+	for _, e := range inventory.Endpoints {
+		if e.Method == "POST" && slices.Contains(authPaths, e.Path) {
+			require.Equal(t, []string{"default", "auth"}, e.Request.RateLimits, e.Path)
+		} else {
+			require.Equal(t, []string{"default"}, e.Request.RateLimits, e.Path)
+		}
+	}
+	require.Equal(t, 64, inventory.RateLimit.ClientIPv6Prefix)
 	for _, e := range HTTPInventory(true).Endpoints {
 		require.True(t, e.Enabled)
+		require.Equal(t, []string{"default"}, e.Request.RateLimits, e.Path)
 	}
 	for _, path := range []string{"/api/test/reset-db", "/api/test/users", "/api/test/feeds", "/api/test/items", "/api/test/query"} {
 		w := httptest.NewRecorder()
@@ -119,4 +131,11 @@ func TestAuthEndpointsAreRateLimitedPerClient(t *testing.T) {
 		require.NotEqual(t, http.StatusTooManyRequests, login("198.51.100.1:5000", "203.0.113.9").Code)
 	}
 	require.Equal(t, http.StatusTooManyRequests, login("198.51.100.1:5000", "203.0.113.10").Code)
+	// An IPv6 client cannot escape by rotating addresses within its /64.
+	for i := range 5 {
+		require.NotEqual(t, http.StatusTooManyRequests, login("127.0.0.1:5000", fmt.Sprintf("2001:db8:1:2::%x", i+1)).Code)
+	}
+	require.Equal(t, http.StatusTooManyRequests, login("127.0.0.1:5000", "2001:db8:1:2:ffff:ffff:ffff:ffff").Code)
+	// The neighboring /64 is another client.
+	require.NotEqual(t, http.StatusTooManyRequests, login("127.0.0.1:5000", "2001:db8:1:3::1").Code)
 }

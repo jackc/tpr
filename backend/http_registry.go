@@ -48,20 +48,11 @@ func newHTTPRegistry(pool data.DB, mailer Mailer, logger *slog.Logger, testEndpo
 			netip.MustParsePrefix("127.0.0.1/32"),
 			netip.MustParsePrefix("::1/128"),
 		}},
-		// All three endpoints share one bucket per client IP. Browser tests
-		// log in from one address many times a minute, so servers with test
-		// endpoints enabled exempt every request (an empty key).
-		RateLimit: httpregistry.RateLimitConfig{
-			Limits: []httpregistry.RateLimit{
-				{Name: authRateLimit, Key: "auth-client-ip", Limit: 10, Per: time.Minute, Burst: 5},
-			},
-			Keys: []httpregistry.RateLimitKey{{Name: "auth-client-ip", Key: func(r *http.Request) string {
-				if ip := httpregistry.ClientIP(r.Context()); ip.IsValid() && !testEndpoints {
-					return ip.String()
-				}
-				return ""
-			}}},
-		},
+		// The auth limit's bucket, per client IP (IPv6 per /64), is shared
+		// by its three endpoints.
+		RateLimit: httpregistry.RateLimitConfig{Limits: []httpregistry.RateLimit{
+			{Name: authRateLimit, Key: httpregistry.KeyClientIP, Limit: 10, Per: time.Minute, Burst: 5},
+		}},
 	}
 	if full {
 		cfg.Stages = []httpregistry.Stage{
@@ -89,8 +80,14 @@ func newHTTPRegistry(pool data.DB, mailer Mailer, logger *slog.Logger, testEndpo
 	handle := func(method, path string, public bool, h EnvHandlerFunc) {
 		registry.Handle(httpregistry.Spec[HTTPMetadata]{Method: method, Path: strings.TrimPrefix(path, stripPrefix), Metadata: HTTPMetadata{Public: public}}, httpregistry.Custom(EnvHandler(pool, mailer, logger, h)))
 	}
+	// Browser tests log in from one address many times a minute, so servers
+	// with test endpoints enabled leave the auth limit off.
+	authLimits := []string{httpregistry.DefaultRateLimit, authRateLimit}
+	if testEndpoints {
+		authLimits = []string{httpregistry.DefaultRateLimit}
+	}
 	handleAuth := func(method, path string, h EnvHandlerFunc) {
-		registry.Handle(httpregistry.Spec[HTTPMetadata]{Method: method, Path: strings.TrimPrefix(path, stripPrefix), Metadata: HTTPMetadata{Public: true}, Request: httpregistry.RequestPolicy{RateLimits: []string{httpregistry.DefaultRateLimit, authRateLimit}}}, httpregistry.Custom(EnvHandler(pool, mailer, logger, h)))
+		registry.Handle(httpregistry.Spec[HTTPMetadata]{Method: method, Path: strings.TrimPrefix(path, stripPrefix), Metadata: HTTPMetadata{Public: true}, Request: httpregistry.RequestPolicy{RateLimits: authLimits}}, httpregistry.Custom(EnvHandler(pool, mailer, logger, h)))
 	}
 	handleAuth("POST", "/api/register", RegisterHandler)
 	handleAuth("POST", "/api/sessions", CreateSessionHandler)

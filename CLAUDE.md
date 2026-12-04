@@ -478,9 +478,11 @@ When working on new features, consider:
 - XSS: Svelte auto-escapes by default
 - Email: SMTP with optional TLS
 - Input Validation: Check in handlers before database calls
-- Rate limiting: httpregistry's default (1200/min per client IP) on every
+- Rate limiting: httpregistry's default (1200/min, burst 300) on every
   endpoint, plus the stricter `auth` limit (10/min, burst 5) shared by login,
-  registration and password reset requests. Exempt when test endpoints are on.
+  registration and password reset requests. Both use `KeyClientIP`, which
+  keys IPv4 by address and IPv6 by /64. Servers with test endpoints enabled
+  leave `auth` off those routes.
 - Client IP: X-Forwarded-For is trusted only from loopback (Caddy on the same host)
 
 ## Future Improvements

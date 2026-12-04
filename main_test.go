@@ -64,7 +64,7 @@ func TestInventoryCommandsWithoutDatabase(t *testing.T) {
 				require.Contains(t, output.String(), `"schema_version": 1`)
 				require.Contains(t, output.String(), `"name": "register"`)
 			} else {
-				require.Contains(t, output.String(), `"schema_version": 9`)
+				require.Contains(t, output.String(), `"schema_version": 10`)
 				require.Contains(t, output.String(), `"path": "/api/register"`)
 			}
 		})
