@@ -89,3 +89,34 @@ func TestDeleteSessionCannotRevokeAnotherReader(t *testing.T) {
 	server.ServeHTTP(w, req)
 	require.Equal(t, 403, w.Code)
 }
+
+func TestAuthEndpointsAreRateLimitedPerClient(t *testing.T) {
+	t.Setenv("TEST_ENDPOINTS", "")
+	pool := newConnPool(t)
+	server, err := NewAppServer(HTTPConfig{}, pool, nil, testLogger())
+	require.NoError(t, err)
+	login := func(remoteAddr, forwardedFor string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/sessions", bytes.NewBufferString(`{"name":"nobody","password":"wrong"}`))
+		req.RemoteAddr = remoteAddr
+		if forwardedFor != "" {
+			req.Header.Set("X-Forwarded-For", forwardedFor)
+		}
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+		return w
+	}
+	// Through Caddy on loopback, X-Forwarded-For names the client.
+	for range 5 {
+		require.NotEqual(t, http.StatusTooManyRequests, login("127.0.0.1:5000", "203.0.113.7").Code)
+	}
+	w := login("127.0.0.1:5000", "203.0.113.7")
+	require.Equal(t, http.StatusTooManyRequests, w.Code)
+	require.NotEmpty(t, w.Header().Get("Retry-After"))
+	// Another client behind the same proxy has its own bucket.
+	require.NotEqual(t, http.StatusTooManyRequests, login("127.0.0.1:5000", "203.0.113.8").Code)
+	// A direct peer cannot pick its bucket by forging X-Forwarded-For.
+	for range 5 {
+		require.NotEqual(t, http.StatusTooManyRequests, login("198.51.100.1:5000", "203.0.113.9").Code)
+	}
+	require.Equal(t, http.StatusTooManyRequests, login("198.51.100.1:5000", "203.0.113.10").Code)
+}

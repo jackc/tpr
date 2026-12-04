@@ -478,6 +478,10 @@ When working on new features, consider:
 - XSS: Svelte auto-escapes by default
 - Email: SMTP with optional TLS
 - Input Validation: Check in handlers before database calls
+- Rate limiting: httpregistry's default (1200/min per client IP) on every
+  endpoint, plus the stricter `auth` limit (10/min, burst 5) shared by login,
+  registration and password reset requests. Exempt when test endpoints are on.
+- Client IP: X-Forwarded-For is trusted only from loopback (Caddy on the same host)
 
 ## Future Improvements
 
@@ -487,7 +491,6 @@ Potential areas for enhancement:
 - Implement full-text search
 - Add feed categories/tags
 - Mobile-responsive design
-- API rate limiting
 - CSRF protection
 - Read/unread sync between devices
 - Import/export user data

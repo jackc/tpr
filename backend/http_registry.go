@@ -6,10 +6,15 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/jackc/manifest/httpregistry"
 	"github.com/jackc/tpr/backend/data"
 )
+
+// authRateLimit names the stricter per-client limit on endpoints that take a
+// password or send email: login, registration and password reset requests.
+const authRateLimit = "auth"
 
 type HTTPMetadata struct {
 	Public bool `json:"public"`
@@ -43,6 +48,20 @@ func newHTTPRegistry(pool data.DB, mailer Mailer, logger *slog.Logger, testEndpo
 			netip.MustParsePrefix("127.0.0.1/32"),
 			netip.MustParsePrefix("::1/128"),
 		}},
+		// All three endpoints share one bucket per client IP. Browser tests
+		// log in from one address many times a minute, so servers with test
+		// endpoints enabled exempt every request (an empty key).
+		RateLimit: httpregistry.RateLimitConfig{
+			Limits: []httpregistry.RateLimit{
+				{Name: authRateLimit, Key: "auth-client-ip", Limit: 10, Per: time.Minute, Burst: 5},
+			},
+			Keys: []httpregistry.RateLimitKey{{Name: "auth-client-ip", Key: func(r *http.Request) string {
+				if ip := httpregistry.ClientIP(r.Context()); ip.IsValid() && !testEndpoints {
+					return ip.String()
+				}
+				return ""
+			}}},
+		},
 	}
 	if full {
 		cfg.Stages = []httpregistry.Stage{
@@ -70,12 +89,15 @@ func newHTTPRegistry(pool data.DB, mailer Mailer, logger *slog.Logger, testEndpo
 	handle := func(method, path string, public bool, h EnvHandlerFunc) {
 		registry.Handle(httpregistry.Spec[HTTPMetadata]{Method: method, Path: strings.TrimPrefix(path, stripPrefix), Metadata: HTTPMetadata{Public: public}}, httpregistry.Custom(EnvHandler(pool, mailer, logger, h)))
 	}
-	handle("POST", "/api/register", true, RegisterHandler)
-	handle("POST", "/api/sessions", true, CreateSessionHandler)
+	handleAuth := func(method, path string, h EnvHandlerFunc) {
+		registry.Handle(httpregistry.Spec[HTTPMetadata]{Method: method, Path: strings.TrimPrefix(path, stripPrefix), Metadata: HTTPMetadata{Public: true}, Request: httpregistry.RequestPolicy{RateLimits: []string{httpregistry.DefaultRateLimit, authRateLimit}}}, httpregistry.Custom(EnvHandler(pool, mailer, logger, h)))
+	}
+	handleAuth("POST", "/api/register", RegisterHandler)
+	handleAuth("POST", "/api/sessions", CreateSessionHandler)
 	handle("DELETE", "/api/sessions/{id}", false, DeleteSessionHandler)
 	handle("POST", "/api/subscriptions", false, CreateSubscriptionHandler)
 	handle("DELETE", "/api/subscriptions/{id}", false, DeleteSubscriptionHandler)
-	handle("POST", "/api/request_password_reset", true, RequestPasswordResetHandler)
+	handleAuth("POST", "/api/request_password_reset", RequestPasswordResetHandler)
 	handle("POST", "/api/reset_password", true, ResetPasswordHandler)
 	handle("GET", "/api/feeds", false, GetFeedsHandler)
 	// OPML uploads were never capped before; allow more than the 1 MiB default.
