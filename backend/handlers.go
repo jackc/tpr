@@ -5,13 +5,13 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"github.com/jackc/manifest/httpregistry"
 	"net"
 	"net/http"
 	"net/netip"
 	"time"
 	"uuid"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/tpr/backend/core"
 )
 
@@ -120,7 +120,7 @@ func rawAction(w http.ResponseWriter, r *http.Request, e *environment, a *core.A
 	}
 }
 func idAction(w http.ResponseWriter, r *http.Request, e *environment, a *core.Action[core.ID, core.Empty]) {
-	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -134,7 +134,7 @@ func MarkItemReadHandler(w http.ResponseWriter, r *http.Request, e *environment)
 	idAction(w, r, e, core.MarkItemRead)
 }
 func DeleteSessionHandler(w http.ResponseWriter, r *http.Request, e *environment) {
-	if _, ok := call(w, r, e, core.DeleteSession, core.SessionID{ID: chi.URLParam(r, "id")}); ok {
+	if _, ok := call(w, r, e, core.DeleteSession, core.SessionID{ID: r.PathValue("id")}); ok {
 		http.SetCookie(w, &http.Cookie{Name: "sessionId", Value: "logged out", Expires: time.Unix(0, 0)})
 	}
 }
@@ -147,9 +147,11 @@ func RequestPasswordResetHandler(w http.ResponseWriter, r *http.Request, e *envi
 	}
 	p := core.PasswordResetRequest{Email: body.Email}
 	// Only the transport can supply the request address; ignore any JSON value.
-	p.RequestIP = netip.Addr{}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		p.RequestIP, _ = netip.ParseAddr(host)
+	p.RequestIP = httpregistry.ClientIP(r.Context())
+	if !p.RequestIP.IsValid() {
+		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+			p.RequestIP, _ = netip.ParseAddr(host)
+		}
 	}
 	call(w, r, e, core.RequestPasswordReset, p)
 }

@@ -49,8 +49,8 @@ type AppServer struct {
 	server     *http.Server
 }
 
-func NewAppServer(httpConfig HTTPConfig, pool data.DB, mailer Mailer, logger *slog.Logger, logLevel slog.Level) (*AppServer, error) {
-	r := newHTTPRegistry(pool, mailer, logger, logLevel, os.Getenv("TEST_ENDPOINTS") == "true", "", true).Handler()
+func NewAppServer(httpConfig HTTPConfig, pool data.DB, mailer Mailer, logger *slog.Logger) (*AppServer, error) {
+	r := newHTTPRegistry(pool, mailer, logger, os.Getenv("TEST_ENDPOINTS") == "true", "", true).Handler()
 
 	return &AppServer{
 		handler:    r,
@@ -98,7 +98,7 @@ type environment struct {
 }
 
 func NewAPIHandler(pool data.DB, mailer Mailer, logger *slog.Logger) http.Handler {
-	return newHTTPRegistry(pool, mailer, logger, slog.LevelWarn, os.Getenv("TEST_ENDPOINTS") == "true", "/api", false).Handler()
+	return newHTTPRegistry(pool, mailer, logger, os.Getenv("TEST_ENDPOINTS") == "true", "/api", false).Handler()
 }
 
 func getUserFromSession(req *http.Request, pool data.DB) *data.User {

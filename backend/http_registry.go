@@ -4,10 +4,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 
-	"github.com/go-chi/chi/v5/middleware"
-	"github.com/go-chi/httplog/v3"
 	"github.com/jackc/manifest/httpregistry"
 	"github.com/jackc/tpr/backend/data"
 )
@@ -18,9 +17,9 @@ type HTTPMetadata struct {
 
 // HTTPInventory uses the serving declarations without connecting to the database.
 func HTTPInventory(testEndpoints bool) httpregistry.Inventory[HTTPMetadata] {
-	return newHTTPRegistry(nil, nil, slog.New(slog.DiscardHandler), slog.LevelWarn, testEndpoints, "", true).Inventory()
+	return newHTTPRegistry(nil, nil, slog.New(slog.DiscardHandler), testEndpoints, "", true).Inventory()
 }
-func newHTTPRegistry(pool data.DB, mailer Mailer, logger *slog.Logger, logLevel slog.Level, testEndpoints bool, stripPrefix string, full bool) *httpregistry.Registry[HTTPMetadata] {
+func newHTTPRegistry(pool data.DB, mailer Mailer, logger *slog.Logger, testEndpoints bool, stripPrefix string, full bool) *httpregistry.Registry[HTTPMetadata] {
 	compiler := func(spec httpregistry.Spec[HTTPMetadata]) ([]httpregistry.Stage, error) {
 		if spec.Metadata.Public {
 			return nil, nil
@@ -36,37 +35,32 @@ func newHTTPRegistry(pool data.DB, mailer Mailer, logger *slog.Logger, logLevel 
 			})
 		}}}, nil
 	}
-	var stages []httpregistry.Stage
+	cfg := httpregistry.Config{
+		Log: httpregistry.SlogLog(logger),
+		// Caddy proxies from the same host; believe its X-Forwarded-For so
+		// rate limits and password reset requests see the real client.
+		ClientIP: httpregistry.ClientIPConfig{TrustedProxies: []netip.Prefix{
+			netip.MustParsePrefix("127.0.0.1/32"),
+			netip.MustParsePrefix("::1/128"),
+		}},
+	}
 	if full {
-		stages = []httpregistry.Stage{
-			{Name: "request-id", Wrap: middleware.RequestID},
-			{Name: "response-request-id", Wrap: func(next http.Handler) http.Handler {
+		cfg.Stages = []httpregistry.Stage{
+			{Name: "load-session", Wrap: loadSession(pool)},
+			{Name: "log-session-user", Wrap: func(next http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if reqID := middleware.GetReqID(r.Context()); reqID != "" {
-						w.Header().Set(middleware.RequestIDHeader, reqID)
+					if user := userFromContext(r.Context()); user != nil {
+						httpregistry.AddLogAttrs(r.Context(),
+							slog.String("user_id", user.ID.String),
+							slog.String("username", user.Name.String),
+						)
 					}
 					next.ServeHTTP(w, r)
 				})
 			}},
-			{Name: "load-session", Wrap: loadSession(pool)},
-			{Name: "request-log-and-recovery", Wrap: httplog.RequestLogger(logger, &httplog.Options{
-				Level:         logLevel,
-				RecoverPanics: true,
-				LogExtraAttrs: func(req *http.Request, _ string, _ int) []slog.Attr {
-					var attrs []slog.Attr
-					if reqID := middleware.GetReqID(req.Context()); reqID != "" {
-						attrs = append(attrs, slog.String("request_id", reqID))
-					}
-					if user := userFromContext(req.Context()); user != nil {
-						attrs = append(attrs, slog.String("user_id", user.ID.String))
-						attrs = append(attrs, slog.String("username", user.Name.String))
-					}
-					return attrs
-				},
-			})},
 		}
 	}
-	registry := httpregistry.New(compiler, stages...)
+	registry := httpregistry.New(compiler, cfg)
 	if full {
 		registry.Handle(httpregistry.Spec[HTTPMetadata]{Method: "GET", Path: "/health", Metadata: HTTPMetadata{Public: true}}, httpregistry.Custom(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/plain")
@@ -84,7 +78,8 @@ func newHTTPRegistry(pool data.DB, mailer Mailer, logger *slog.Logger, logLevel 
 	handle("POST", "/api/request_password_reset", true, RequestPasswordResetHandler)
 	handle("POST", "/api/reset_password", true, ResetPasswordHandler)
 	handle("GET", "/api/feeds", false, GetFeedsHandler)
-	handle("POST", "/api/feeds/import", false, ImportFeedsHandler)
+	// OPML uploads were never capped before; allow more than the 1 MiB default.
+	registry.Handle(httpregistry.Spec[HTTPMetadata]{Method: "POST", Path: strings.TrimPrefix("/api/feeds/import", stripPrefix), Metadata: HTTPMetadata{Public: false}, Request: httpregistry.RequestPolicy{MaxBodyBytes: 10 << 20}}, httpregistry.Custom(EnvHandler(pool, mailer, logger, ImportFeedsHandler)))
 	handle("GET", "/api/feeds.xml", false, ExportFeedsHandler)
 	handle("GET", "/api/items/unread", false, GetUnreadItemsHandler)
 	handle("POST", "/api/items/unread/mark_multiple_read", false, MarkMultipleItemsReadHandler)

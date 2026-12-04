@@ -15,13 +15,17 @@ import (
 
 func TestHTTPRegistryPolicies(t *testing.T) {
 	t.Setenv("TEST_ENDPOINTS", "")
-	server, err := NewAppServer(HTTPConfig{}, nil, nil, slog.New(slog.DiscardHandler), slog.LevelWarn)
+	server, err := NewAppServer(HTTPConfig{}, nil, nil, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	inventory := HTTPInventory(false)
 	require.Len(t, inventory.Endpoints, 22)
 	for _, e := range inventory.Endpoints {
-		require.Contains(t, e.Stages, "request-id")
 		require.Contains(t, e.Stages, "load-session")
+		if e.Path == "/api/feeds/import" {
+			require.EqualValues(t, 10<<20, e.Request.MaxBodyBytes)
+		} else {
+			require.EqualValues(t, 1<<20, e.Request.MaxBodyBytes)
+		}
 		if e.When != nil {
 			require.False(t, e.Enabled)
 			require.Equal(t, "test-endpoints", e.When.Name)
@@ -64,7 +68,7 @@ func TestDeleteSessionCannotRevokeAnotherReader(t *testing.T) {
 	require.NoError(t, err)
 	second, err := core.Register.Call(context.Background(), c, core.Registration{Name: "second", Password: "password"})
 	require.NoError(t, err)
-	server, err := NewAppServer(HTTPConfig{}, pool, nil, testLogger(), slog.LevelWarn)
+	server, err := NewAppServer(HTTPConfig{}, pool, nil, testLogger())
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodDelete, "/api/sessions/"+second.SessionID, nil)
 	req.Header.Set("X-Authentication", first.SessionID)

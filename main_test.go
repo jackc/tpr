@@ -60,10 +60,11 @@ func TestInventoryCommandsWithoutDatabase(t *testing.T) {
 			cmd := newCommand()
 			cmd.Writer = &output
 			require.NoError(t, cmd.Run(context.Background(), []string{"tpr", "inventory", kind}))
-			require.Contains(t, output.String(), `"schema_version": 1`)
 			if kind == "actions" {
+				require.Contains(t, output.String(), `"schema_version": 1`)
 				require.Contains(t, output.String(), `"name": "register"`)
 			} else {
+				require.Contains(t, output.String(), `"schema_version": 9`)
 				require.Contains(t, output.String(), `"path": "/api/register"`)
 			}
 		})

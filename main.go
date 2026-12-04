@@ -279,12 +279,7 @@ func Serve(ctx context.Context, c *cli.Command) error {
 	feedUpdater := backend.NewFeedUpdater(pool, logger.With("module", "feedUpdater"))
 	go feedUpdater.KeepFeedsFresh()
 
-	logLevel, err := parseSlogLevel(c.String("log-level"))
-	if err != nil {
-		return err
-	}
-
-	server, err := backend.NewAppServer(httpConfig, pool, mailer, logger, logLevel)
+	server, err := backend.NewAppServer(httpConfig, pool, mailer, logger)
 	if err != nil {
 		return fmt.Errorf("create web server: %w", err)
 	}
