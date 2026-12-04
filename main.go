@@ -6,9 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/smtp"
 	"os"
+	"os/signal"
+	"syscall"
 
+	"github.com/jackc/manifest/httpserver"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/tracelog"
 	"github.com/jackc/tpr/backend"
@@ -254,11 +258,6 @@ func newMailer(c *cli.Command, logger *slog.Logger) (backend.Mailer, error) {
 }
 
 func Serve(ctx context.Context, c *cli.Command) error {
-	httpConfig := backend.HTTPConfig{
-		ListenAddress: c.String("bind-address"),
-		ListenPort:    c.String("port"),
-	}
-
 	logger, err := newLogger(c)
 	if err != nil {
 		return err
@@ -276,16 +275,35 @@ func Serve(ctx context.Context, c *cli.Command) error {
 		return err
 	}
 
+	// The feed updater and the HTTP server stop on the same signal. httpserver
+	// handles SIGINT and SIGTERM itself too, so a second signal still cuts its
+	// grace period short.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// Deferred after closeStore, so it runs first: the store stays open until
+	// the feed updater has stopped. stop also covers the server failing on
+	// its own.
 	feedUpdater := backend.NewFeedUpdater(pool, logger.With("module", "feedUpdater"))
-	go feedUpdater.KeepFeedsFresh()
+	feedUpdaterDone := make(chan struct{})
+	go func() {
+		defer close(feedUpdaterDone)
+		feedUpdater.KeepFeedsFresh(ctx)
+	}()
+	defer func() {
+		stop()
+		<-feedUpdaterDone
+	}()
 
-	server, err := backend.NewAppServer(httpConfig, pool, mailer, logger)
-	if err != nil {
-		return fmt.Errorf("create web server: %w", err)
-	}
+	listenAt := net.JoinHostPort(c.String("bind-address"), c.String("port"))
+	server := httpserver.New(backend.NewHandler(pool, mailer, logger), httpserver.Config{
+		Addr:     listenAt,
+		ErrorLog: logger.With("module", "httpserver"),
+	})
 
-	err = server.Serve()
-	if err != nil {
+	fmt.Printf("Starting to listen on: %s\n", listenAt)
+
+	if err := server.Run(ctx); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
 	return nil

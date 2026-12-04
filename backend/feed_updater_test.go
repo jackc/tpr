@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/tpr/backend/data"
+	"github.com/stretchr/testify/require"
 )
 
 var feedParsingTests = []struct {
@@ -348,7 +349,7 @@ func TestFetchFeed(t *testing.T) {
 	defer ts.Close()
 
 	u := NewFeedUpdater(pool, slog.New(slog.DiscardHandler))
-	rawFeed, err := u.fetchFeed(ts.URL, pgtype.Text{})
+	rawFeed, err := u.fetchFeed(context.Background(), ts.URL, pgtype.Text{})
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -394,7 +395,7 @@ func TestRefreshFeedLogsPersistenceErrors(t *testing.T) {
 			defer server.Close()
 			var logs bytes.Buffer
 			updater := NewFeedUpdater(failingFeedDB{}, slog.New(slog.NewTextHandler(&logs, nil)))
-			updater.RefreshFeed(data.Feed{ID: "feed-id", URL: server.URL})
+			updater.RefreshFeed(context.Background(), data.Feed{ID: "feed-id", URL: server.URL})
 			for _, want := range []string{"level=ERROR", tt.message, "database write rejected", "feed-id", server.URL} {
 				if !strings.Contains(logs.String(), want) {
 					t.Errorf("missing %q in logs: %s", want, &logs)
@@ -407,4 +408,44 @@ func TestRefreshFeedLogsPersistenceErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Cancelling KeepFeedsFresh's context aborts an in-flight fetch and returns
+// without recording the aborted fetch as a failure, so the feed stays stale.
+func TestKeepFeedsFreshStopsWhenContextIsDone(t *testing.T) {
+	pool := newConnPool(t)
+	fetching := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetching <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	userID, err := data.CreateUser(context.Background(), pool, newUser())
+	require.NoError(t, err)
+	require.NoError(t, data.InsertSubscription(context.Background(), pool, userID, server.URL))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		NewFeedUpdater(pool, slog.New(slog.DiscardHandler)).KeepFeedsFresh(ctx)
+	}()
+
+	select {
+	case <-fetching:
+	case <-time.After(5 * time.Second):
+		t.Fatal("feed was never fetched")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("KeepFeedsFresh did not return after its context was canceled")
+	}
+
+	staleFeeds, err := data.GetFeedsUncheckedSince(context.Background(), pool, time.Now())
+	require.NoError(t, err)
+	require.Len(t, staleFeeds, 1)
+	require.Equal(t, server.URL, staleFeeds[0].URL)
 }

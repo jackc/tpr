@@ -3,7 +3,6 @@ package backend
 import (
 	"context"
 	"encoding/hex"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,11 +10,6 @@ import (
 	"github.com/jackc/tpr/backend/core"
 	"github.com/jackc/tpr/backend/data"
 )
-
-type HTTPConfig struct {
-	ListenAddress string
-	ListenPort    string
-}
 
 func userFromContext(ctx context.Context) *data.User { return core.User(ctx) }
 
@@ -43,50 +37,9 @@ func EnvHandler(pool data.DB, mailer Mailer, logger *slog.Logger, f EnvHandlerFu
 	})
 }
 
-type AppServer struct {
-	handler    http.Handler
-	httpConfig HTTPConfig
-	server     *http.Server
-}
-
-func NewAppServer(httpConfig HTTPConfig, pool data.DB, mailer Mailer, logger *slog.Logger) (*AppServer, error) {
-	r := newHTTPRegistry(pool, mailer, logger, os.Getenv("TEST_ENDPOINTS") == "true", "", true).Handler()
-
-	return &AppServer{
-		handler:    r,
-		httpConfig: httpConfig,
-	}, nil
-}
-
-func (s *AppServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.handler.ServeHTTP(w, r)
-}
-
-func (s *AppServer) Serve() error {
-	listenAt := fmt.Sprintf("%s:%s", s.httpConfig.ListenAddress, s.httpConfig.ListenPort)
-	s.server = &http.Server{
-		Addr:    listenAt,
-		Handler: s.handler,
-	}
-
-	fmt.Printf("Starting to listen on: %s\n", listenAt)
-
-	err := s.server.ListenAndServe()
-	if err != http.ErrServerClosed {
-		return err
-	}
-
-	return nil
-}
-
-func (s *AppServer) Shutdown(ctx context.Context) error {
-	s.server.SetKeepAlivesEnabled(false)
-	err := s.server.Shutdown(ctx)
-	if err != nil {
-		return fmt.Errorf("graceful HTTP server shutdown failed: %w", err)
-	}
-
-	return nil
+// NewHandler returns the application's complete HTTP handler.
+func NewHandler(pool data.DB, mailer Mailer, logger *slog.Logger) http.Handler {
+	return newHTTPRegistry(pool, mailer, logger, os.Getenv("TEST_ENDPOINTS") == "true", "", true).Handler()
 }
 
 type environment struct {

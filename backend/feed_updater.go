@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -32,48 +33,59 @@ func NewFeedUpdater(pool data.DB, logger *slog.Logger) *FeedUpdater {
 	return feedUpdater
 }
 
-func (u *FeedUpdater) KeepFeedsFresh() {
-
+// KeepFeedsFresh refreshes stale feeds once a minute until ctx is done. When
+// ctx is done it stops dispatching feeds, cancels in-flight fetches and
+// database calls, and returns once every worker has stopped. A feed whose
+// refresh was cut short stays stale and is refreshed on the next run.
+func (u *FeedUpdater) KeepFeedsFresh(ctx context.Context) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
 	for {
-		startTime := time.Now()
-
-		if staleFeeds, err := data.GetFeedsUncheckedSince(context.Background(), u.pool, startTime.Add(-10*time.Minute)); err == nil {
-			u.logger.Info("GetFeedsUncheckedSince succeeded", "n", len(staleFeeds))
-
-			staleFeedChan := make(chan data.Feed)
-			finishChan := make(chan bool)
-
-			worker := func() {
-				for feed := range staleFeedChan {
-					u.RefreshFeed(feed)
-				}
-				finishChan <- true
-			}
-
-			for i := 0; i < u.maxConcurrentFeedFetches; i++ {
-				go worker()
-			}
-
-			for _, sf := range staleFeeds {
-				staleFeedChan <- sf
-			}
-			close(staleFeedChan)
-
-			for i := 0; i < u.maxConcurrentFeedFetches; i++ {
-				<-finishChan
-			}
-
-		} else {
-			u.logger.Error("GetFeedsUncheckedSince failed", "error", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
 		}
 
-		sleepUntil(startTime.Add(time.Minute))
+		startTime := time.Now()
+		u.refreshStaleFeeds(ctx, startTime.Add(-10*time.Minute))
+		timer.Reset(time.Until(startTime.Add(time.Minute)))
 	}
 }
 
-// sleepUntil sleeps until t. If t is in the past it returns immediately
-func sleepUntil(t time.Time) {
-	time.Sleep(t.Sub(time.Now()))
+// refreshStaleFeeds refreshes every feed not checked since t, with up to
+// maxConcurrentFeedFetches at once, and returns when all have finished or
+// ctx is done.
+func (u *FeedUpdater) refreshStaleFeeds(ctx context.Context, t time.Time) {
+	staleFeeds, err := data.GetFeedsUncheckedSince(ctx, u.pool, t)
+	if err != nil {
+		if ctx.Err() == nil {
+			u.logger.Error("GetFeedsUncheckedSince failed", "error", err)
+		}
+		return
+	}
+	u.logger.Info("GetFeedsUncheckedSince succeeded", "n", len(staleFeeds))
+
+	staleFeedChan := make(chan data.Feed)
+	var wg sync.WaitGroup
+	for range u.maxConcurrentFeedFetches {
+		wg.Go(func() {
+			for feed := range staleFeedChan {
+				u.RefreshFeed(ctx, feed)
+			}
+		})
+	}
+
+dispatch:
+	for _, sf := range staleFeeds {
+		select {
+		case staleFeedChan <- sf:
+		case <-ctx.Done():
+			break dispatch
+		}
+	}
+	close(staleFeedChan)
+	wg.Wait()
 }
 
 type rawFeed struct {
@@ -82,10 +94,13 @@ type rawFeed struct {
 	etag pgtype.Text
 }
 
-func (u *FeedUpdater) fetchFeed(feedURL string, etag pgtype.Text) (*rawFeed, error) {
+func (u *FeedUpdater) fetchFeed(ctx context.Context, feedURL string, etag pgtype.Text) (*rawFeed, error) {
 	feed := &rawFeed{url: feedURL}
 
-	req, err := http.NewRequest("GET", feed.url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", feed.url, nil)
+	if err != nil {
+		return nil, err
+	}
 	if etag.Valid {
 		req.Header.Add("If-None-Match", etag.String)
 	}
@@ -113,16 +128,22 @@ func (u *FeedUpdater) fetchFeed(feedURL string, etag pgtype.Text) (*rawFeed, err
 	}
 }
 
-func (u *FeedUpdater) RefreshFeed(staleFeed data.Feed) {
-	rawFeed, err := u.fetchFeed(staleFeed.URL, staleFeed.ETag)
+// RefreshFeed fetches staleFeed and records the result. If ctx is done it
+// gives up without recording anything, so the feed stays stale rather than
+// being marked as failed.
+func (u *FeedUpdater) RefreshFeed(ctx context.Context, staleFeed data.Feed) {
+	rawFeed, err := u.fetchFeed(ctx, staleFeed.URL, staleFeed.ETag)
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		u.logger.Error("fetchFeed failed", "url", staleFeed.URL, "error", err)
-		u.recordFetchFailure(staleFeed, err.Error())
+		u.recordFetchFailure(ctx, staleFeed, err.Error())
 		return
 	}
 	// 304 unchanged
 	if rawFeed == nil {
-		if err := data.UpdateFeedWithFetchUnchanged(context.Background(), u.pool, staleFeed.ID, time.Now()); err != nil {
+		if err := data.UpdateFeedWithFetchUnchanged(ctx, u.pool, staleFeed.ID, time.Now()); err != nil {
 			u.logger.Error("save unchanged feed failed", "url", staleFeed.URL, "id", staleFeed.ID, "error", err)
 			return
 		}
@@ -133,19 +154,19 @@ func (u *FeedUpdater) RefreshFeed(staleFeed data.Feed) {
 	feed, err := parseFeed(rawFeed.body)
 	if err != nil {
 		u.logger.Error("parseFeed failed", "url", staleFeed.URL, "error", err)
-		u.recordFetchFailure(staleFeed, fmt.Sprintf("Unable to parse feed: %v", err))
+		u.recordFetchFailure(ctx, staleFeed, fmt.Sprintf("Unable to parse feed: %v", err))
 		return
 	}
 
-	if err := data.UpdateFeedWithFetchSuccess(context.Background(), u.pool, staleFeed.ID, feed, rawFeed.etag, time.Now()); err != nil {
+	if err := data.UpdateFeedWithFetchSuccess(ctx, u.pool, staleFeed.ID, feed, rawFeed.etag, time.Now()); err != nil {
 		u.logger.Error("save fetched feed failed", "url", staleFeed.URL, "id", staleFeed.ID, "error", err)
 		return
 	}
 	u.logger.Info("refreshFeed succeeded", "url", staleFeed.URL, "id", staleFeed.ID)
 }
 
-func (u *FeedUpdater) recordFetchFailure(feed data.Feed, failure string) {
-	if err := data.UpdateFeedWithFetchFailure(context.Background(), u.pool, feed.ID, failure, time.Now()); err != nil {
+func (u *FeedUpdater) recordFetchFailure(ctx context.Context, feed data.Feed, failure string) {
+	if err := data.UpdateFeedWithFetchFailure(ctx, u.pool, feed.ID, failure, time.Now()); err != nil {
 		u.logger.Error("save feed failure failed", "url", feed.URL, "id", feed.ID, "error", err)
 	}
 }

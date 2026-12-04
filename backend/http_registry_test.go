@@ -17,8 +17,7 @@ import (
 
 func TestHTTPRegistryPolicies(t *testing.T) {
 	t.Setenv("TEST_ENDPOINTS", "")
-	server, err := NewAppServer(HTTPConfig{}, nil, nil, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
+	server := NewHandler(nil, nil, slog.New(slog.DiscardHandler))
 	inventory := HTTPInventory(false)
 	require.Len(t, inventory.Endpoints, 22)
 	for _, e := range inventory.Endpoints {
@@ -80,8 +79,7 @@ func TestDeleteSessionCannotRevokeAnotherReader(t *testing.T) {
 	require.NoError(t, err)
 	second, err := core.Register.Call(context.Background(), c, core.Registration{Name: "second", Password: "password"})
 	require.NoError(t, err)
-	server, err := NewAppServer(HTTPConfig{}, pool, nil, testLogger())
-	require.NoError(t, err)
+	server := NewHandler(pool, nil, testLogger())
 	req := httptest.NewRequest(http.MethodDelete, "/api/sessions/"+second.SessionID, nil)
 	req.Header.Set("X-Authentication", first.SessionID)
 	server.ServeHTTP(httptest.NewRecorder(), req)
@@ -105,8 +103,7 @@ func TestDeleteSessionCannotRevokeAnotherReader(t *testing.T) {
 func TestAuthEndpointsAreRateLimitedPerClient(t *testing.T) {
 	t.Setenv("TEST_ENDPOINTS", "")
 	pool := newConnPool(t)
-	server, err := NewAppServer(HTTPConfig{}, pool, nil, testLogger())
-	require.NoError(t, err)
+	server := NewHandler(pool, nil, testLogger())
 	login := func(remoteAddr, forwardedFor string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", "/api/sessions", bytes.NewBufferString(`{"name":"nobody","password":"wrong"}`))
 		req.RemoteAddr = remoteAddr
