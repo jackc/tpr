@@ -8,6 +8,11 @@ test.describe('Session Management', () => {
   });
 
   test('user with invalid session is logged out', async ({ page }) => {
+    const consoleErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+
     // Create user and login
     await createUser({ name: 'john', password: 'secret' });
     await login(page, 'john', 'secret');
@@ -24,5 +29,9 @@ test.describe('Session Management', () => {
     // Verify redirected to login page
     await expect(page.getByLabel('User name')).toBeVisible();
     await expect(page.getByLabel('Password')).toBeVisible();
+
+    // The expired session must not surface as a failed or garbled API call
+    // (the 403 itself is logged by the browser as a failed resource load)
+    expect(consoleErrors.filter((e) => !e.includes('403'))).toEqual([]);
   });
 });

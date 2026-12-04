@@ -40,7 +40,9 @@ class APIClient {
 				session.clear();
 				if (typeof window !== 'undefined') {
 					window.location.href = '/login';
-					return; // Stop execution after redirect
+					// The page is navigating away. Never settle, so callers neither
+					// treat this as success nor report it as a failure.
+					return new Promise(() => {});
 				}
 			}
 
